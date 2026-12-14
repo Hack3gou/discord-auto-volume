@@ -69,3 +69,21 @@ node test/logic.test.js
 ## ライセンス
 
 MIT License（[LICENSE](LICENSE) を参照）
+
+## English
+
+AutoVolume is a BetterDiscord plugin that measures each voice-channel participant's speaking level and gently auto-adjusts their per-user volume toward a target level, so you don't have to tweak everyone's volume by hand.
+
+How it works:
+
+1. Periodically reads per-participant received audio levels (`audioLevel`) from the voice connection stats (`getStats()`).
+2. Collects only speaking samples, smooths them with an exponential moving average, and discards silence/noise.
+3. Computes the needed factor from the difference to the target level and applies it gradually to Discord's per-user volume.
+
+Safeguards: factor limits (default 0.4x–2.0x), max change per step (default 1 dB), adjustment interval (default 2 s), deadband near the target (default ±2 dB), minimum sample count before adjusting, and restoring original volumes when the plugin stops or a participant leaves.
+
+Install: put `AutoVolume.plugin.js` in your BetterDiscord plugins folder and enable it. Settings (target level, max/min factor, max step, debug log, language) are in the gear icon.
+
+Language: UI supports Japanese, English, Simplified Chinese, and Korean. By default it follows Discord's language setting; you can override it in the plugin settings.
+
+Notes: BetterDiscord is an unofficial client modification and using it is at your own risk (no guarantee against account bans). This plugin relies on Discord's undocumented internal APIs and may break after Discord updates. Go Live stream audio is not adjusted.

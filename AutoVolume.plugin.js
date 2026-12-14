@@ -2,7 +2,7 @@
  * @name AutoVolume
  * @author 3号
  * @description ボイスチャンネル参加者ごとの発話レベルを測定し、ユーザー別音量を目標レベルへ緩やかに自動調整します。
- * @version 0.1.0
+ * @version 0.2.0
  */
 
 "use strict";
@@ -46,7 +46,177 @@ const DEFAULT_SETTINGS = Object.freeze({
     adjustIntervalMs: 2000,
     // デバッグログ。
     debug: false,
+    // UI言語: "auto" | "ja" | "en" | "zh" | "ko"
+    language: "auto",
 });
+
+
+/* ---- i18n: ja / en / zh (Simplified) / ko ---- */
+const SUPPORTED_LOCALES = ["ja", "en", "zh", "ko"];
+
+function normalizeLocale(raw) {
+    const value = String(raw || "").toLowerCase();
+    if (value.startsWith("ja")) return "ja";
+    if (value.startsWith("zh")) return "zh";
+    if (value.startsWith("ko")) return "ko";
+    if (value.startsWith("en")) return "en";
+    return null;
+}
+
+function detectLocale() {
+    try {
+        const docLang =
+            typeof document !== "undefined" && document.documentElement
+                ? document.documentElement.lang
+                : null;
+        const fromDoc = normalizeLocale(docLang);
+        if (fromDoc) return fromDoc;
+    } catch (_) {}
+    try {
+        const nav =
+            typeof navigator !== "undefined"
+                ? navigator.language || (navigator.languages && navigator.languages[0])
+                : null;
+        const fromNav = normalizeLocale(nav);
+        if (fromNav) return fromNav;
+    } catch (_) {}
+    return "en";
+}
+
+function resolveLocale(setting) {
+    if (setting && setting !== "auto" && SUPPORTED_LOCALES.includes(setting)) return setting;
+    return detectLocale();
+}
+
+function formatString(template, vars) {
+    return String(template).replace(/\{(\w+)\}/g, (_, key) =>
+        vars && vars[key] != null ? String(vars[key]) : ""
+    );
+}
+
+const STRINGS = {
+    ja: {
+        languageName: "言語 / Language",
+        languageNote: "UIの言語です。自動はDiscordの言語設定に従います。",
+        languageAuto: "自動",
+        targetDbName: "目標レベル (dB)",
+        targetDbNote: "発話レベルをこの値へ近づけます。大きいほど全体が大きくなります。",
+        maxFactorName: "最大倍率",
+        maxFactorNote: "元の音量に対して最大で何倍まで上げるか。",
+        minFactorName: "最小倍率",
+        minFactorNote: "元の音量に対して最小で何倍まで下げるか。",
+        maxStepDbName: "1回の最大変化量 (dB)",
+        maxStepDbNote: "小さいほど緩やかに、大きいほど速く追従します。",
+        debugName: "デバッグログ",
+        debugNote: "開発者コンソールへ調整ログを出します。",
+        loadFailed: "設定の読み込みに失敗しました。既定値を使います。",
+        saveFailed: "設定の保存に失敗しました。",
+        apiMissing:
+            "Discord内部API（MediaEngineStore / setLocalVolume）を取得できませんでした。" +
+            "Discordのアップデートで内部構造が変わった可能性があります。音量は変更しません。",
+        pollError: "ポーリング中にエラーが発生しました。",
+        started: "開始しました。",
+        stopped: "停止し、元の音量へ戻しました。",
+        setVolumeFailed: "ユーザー {userId} の音量設定に失敗しました。",
+        participantsFailed: "参加者一覧の取得に失敗しました。",
+        connectionFailed: "ボイス接続の取得に失敗しました。",
+        originalVolumeMissing: "ユーザー {userId} の元の音量を取得できないため対象外にします。",
+        noConnection: "ボイス接続または getStats() が見つかりません。通話中のみ動作します。",
+        adjustLog: "ユーザー {userId}: level={level}dB volume {from} -> {to}",
+    },
+    en: {
+        languageName: "Language / 言語",
+        languageNote: "UI language. Auto follows Discord's language setting.",
+        languageAuto: "Auto",
+        targetDbName: "Target level (dB)",
+        targetDbNote: "Speaking levels are adjusted toward this value. Higher means louder overall.",
+        maxFactorName: "Maximum factor",
+        maxFactorNote: "How many times the original volume it may raise to at most.",
+        minFactorName: "Minimum factor",
+        minFactorNote: "How many times the original volume it may lower to at least.",
+        maxStepDbName: "Max change per step (dB)",
+        maxStepDbNote: "Smaller is gentler, larger follows faster.",
+        debugName: "Debug log",
+        debugNote: "Print adjustment logs to the developer console.",
+        loadFailed: "Failed to load settings. Using defaults.",
+        saveFailed: "Failed to save settings.",
+        apiMissing:
+            "Could not access Discord internal APIs (MediaEngineStore / setLocalVolume). " +
+            "A Discord update may have changed internals. Volumes will not be changed.",
+        pollError: "An error occurred while polling.",
+        started: "Started.",
+        stopped: "Stopped and restored original volumes.",
+        setVolumeFailed: "Failed to set volume for user {userId}.",
+        participantsFailed: "Failed to get the participant list.",
+        connectionFailed: "Failed to get the voice connection.",
+        originalVolumeMissing: "Could not get original volume for user {userId}; skipping them.",
+        noConnection: "Voice connection or getStats() not found. Works only during calls.",
+        adjustLog: "User {userId}: level={level}dB volume {from} -> {to}",
+    },
+    zh: {
+        languageName: "语言 / Language",
+        languageNote: "界面语言。自动将跟随 Discord 的语言设置。",
+        languageAuto: "自动",
+        targetDbName: "目标电平 (dB)",
+        targetDbNote: "将说话电平调整到接近此值。数值越大整体越响。",
+        maxFactorName: "最大倍率",
+        maxFactorNote: "相对于原始音量最多可提高到几倍。",
+        minFactorName: "最小倍率",
+        minFactorNote: "相对于原始音量最少可降低到几倍。",
+        maxStepDbName: "单次最大变化量 (dB)",
+        maxStepDbNote: "越小越平缓，越大跟随越快。",
+        debugName: "调试日志",
+        debugNote: "将调整日志输出到开发者控制台。",
+        loadFailed: "加载设置失败，将使用默认值。",
+        saveFailed: "保存设置失败。",
+        apiMissing:
+            "无法获取 Discord 内部 API（MediaEngineStore / setLocalVolume）。" +
+            "Discord 更新可能改变了内部结构。将不会更改音量。",
+        pollError: "轮询时发生错误。",
+        started: "已启动。",
+        stopped: "已停止并恢复原始音量。",
+        setVolumeFailed: "设置用户 {userId} 的音量失败。",
+        participantsFailed: "获取参与者列表失败。",
+        connectionFailed: "获取语音连接失败。",
+        originalVolumeMissing: "无法获取用户 {userId} 的原始音量，将跳过该用户。",
+        noConnection: "未找到语音连接或 getStats()。仅在通话中工作。",
+        adjustLog: "用户 {userId}: level={level}dB volume {from} -> {to}",
+    },
+    ko: {
+        languageName: "언어 / Language",
+        languageNote: "UI 언어입니다. 자동은 Discord 언어 설정을 따릅니다.",
+        languageAuto: "자동",
+        targetDbName: "목표 레벨 (dB)",
+        targetDbNote: "발화 레벨을 이 값에 가깝게 조정합니다. 클수록 전체가 커집니다.",
+        maxFactorName: "최대 배율",
+        maxFactorNote: "원래 볼륨 대비 최대 몇 배까지 올릴지.",
+        minFactorName: "최소 배율",
+        minFactorNote: "원래 볼륨 대비 최소 몇 배까지 내릴지.",
+        maxStepDbName: "1회 최대 변화량 (dB)",
+        maxStepDbNote: "작을수록 완만하게, 클수록 빠르게 따라갑니다.",
+        debugName: "디버그 로그",
+        debugNote: "개발자 콘솔에 조정 로그를 출력합니다.",
+        loadFailed: "설정을 불러오지 못했습니다. 기본값을 사용합니다.",
+        saveFailed: "설정 저장에 실패했습니다.",
+        apiMissing:
+            "Discord 내부 API(MediaEngineStore / setLocalVolume)를 가져오지 못했습니다. " +
+            "Discord 업데이트로 내부 구조가 바뀌었을 수 있습니다. 볼륨은 변경하지 않습니다.",
+        pollError: "폴링 중 오류가 발생했습니다.",
+        started: "시작했습니다.",
+        stopped: "중지하고 원래 볼륨으로 되돌렸습니다.",
+        setVolumeFailed: "사용자 {userId}의 볼륨 설정에 실패했습니다.",
+        participantsFailed: "참가자 목록을 가져오지 못했습니다.",
+        connectionFailed: "음성 연결을 가져오지 못했습니다.",
+        originalVolumeMissing: "사용자 {userId}의 원래 볼륨을 가져올 수 없어 제외합니다.",
+        noConnection: "음성 연결 또는 getStats()를 찾을 수 없습니다. 통화 중에만 동작합니다.",
+        adjustLog: "사용자 {userId}: level={level}dB volume {from} -> {to}",
+    },
+};
+
+function translate(locale, key, vars) {
+    const table = STRINGS[locale] || STRINGS.en;
+    return formatString(table[key] || STRINGS.en[key] || key, vars);
+}
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
@@ -212,6 +382,10 @@ class AutoVolume {
         this.warnedMissingApi = false;
     }
 
+    t(key, vars) {
+        return translate(resolveLocale(this.settings.language), key, vars);
+    }
+
     log(...args) {
         if (this.settings.debug) console.log(`[${PLUGIN_NAME}]`, ...args);
     }
@@ -227,7 +401,7 @@ class AutoVolume {
                 this.settings = { ...DEFAULT_SETTINGS, ...saved };
             }
         } catch (error) {
-            this.warn("設定の読み込みに失敗しました。既定値を使います。", error);
+            this.warn(this.t("loadFailed"), error);
             this.settings = { ...DEFAULT_SETTINGS };
         }
         this.sanitizeSettings();
@@ -237,7 +411,7 @@ class AutoVolume {
         try {
             BdApi.Data.save(PLUGIN_NAME, "settings", this.settings);
         } catch (error) {
-            this.warn("設定の保存に失敗しました。", error);
+            this.warn(this.t("saveFailed"), error);
         }
     }
 
@@ -255,6 +429,7 @@ class AutoVolume {
             clamp(Number(s.adjustIntervalMs) || DEFAULT_SETTINGS.adjustIntervalMs, 500, 30000),
         );
         s.debug = Boolean(s.debug);
+        if (!["auto", ...SUPPORTED_LOCALES].includes(s.language)) s.language = "auto";
     }
 
     findModules() {
@@ -308,16 +483,13 @@ class AutoVolume {
         this.loadSettings();
         this.modules = this.findModules();
         if (!this.modules) {
-            this.warn(
-                "Discord内部API（MediaEngineStore / setLocalVolume）を取得できませんでした。" +
-                    "Discordのアップデートで内部構造が変わった可能性があります。音量は変更しません。",
-            );
+            this.warn(this.t("apiMissing"));
             return;
         }
         this.timer = setInterval(() => {
-            this.poll().catch((error) => this.warn("ポーリング中にエラーが発生しました。", error));
+            this.poll().catch((error) => this.warn(this.t("pollError"), error));
         }, this.settings.pollMs);
-        this.log("開始しました。");
+        this.log(this.t("started"));
     }
 
     stop() {
@@ -328,7 +500,7 @@ class AutoVolume {
         this.restoreAllVolumes();
         this.users.clear();
         this.modules = null;
-        this.log("停止し、元の音量へ戻しました。");
+        this.log(this.t("stopped"));
     }
 
     restoreAllVolumes() {
@@ -345,7 +517,7 @@ class AutoVolume {
             this.modules.mediaEngineActions.setLocalVolume(userId, volume, CONTEXT);
             return true;
         } catch (error) {
-            this.warn(`ユーザー ${userId} の音量設定に失敗しました。`, error);
+            this.warn(this.t("setVolumeFailed", { userId }), error);
             return false;
         }
     }
@@ -362,7 +534,7 @@ class AutoVolume {
                 if (userId !== myId) ids.add(userId);
             }
         } catch (error) {
-            this.log("参加者一覧の取得に失敗しました。", error);
+            this.log(this.t("participantsFailed"), error);
         }
         return ids;
     }
@@ -379,7 +551,7 @@ class AutoVolume {
                 if (connection && typeof connection.getStats === "function") return connection;
             }
         } catch (error) {
-            this.log("ボイス接続の取得に失敗しました。", error);
+            this.log(this.t("connectionFailed"), error);
         }
         return null;
     }
@@ -394,7 +566,7 @@ class AutoVolume {
             originalVolume = null;
         }
         if (!isFiniteNumber(originalVolume) || originalVolume <= 0) {
-            this.log(`ユーザー ${userId} の元の音量を取得できないため対象外にします。`);
+            this.log(this.t("originalVolumeMissing", { userId }));
             return null;
         }
         state = createUserState(originalVolume);
@@ -410,7 +582,7 @@ class AutoVolume {
             if (!connection || typeof connection.getStats !== "function") {
                 if (!this.warnedMissingApi) {
                     this.warnedMissingApi = true;
-                    this.log("ボイス接続または getStats() が見つかりません。通話中のみ動作します。");
+                    this.log(this.t("noConnection"));
                 }
                 return;
             }
@@ -433,8 +605,12 @@ class AutoVolume {
                 if (nextVolume === null) continue;
                 if (this.setVolume(userId, nextVolume)) {
                     this.log(
-                        `ユーザー ${userId}: level=${state.levelDb.toFixed(1)}dB ` +
-                            `volume ${state.currentVolume.toFixed(3)} -> ${nextVolume.toFixed(3)}`,
+                        this.t("adjustLog", {
+                            userId,
+                            level: state.levelDb.toFixed(1),
+                            from: state.currentVolume.toFixed(3),
+                            to: nextVolume.toFixed(3),
+                        }),
                     );
                     state.currentVolume = nextVolume;
                     state.lastAdjustAt = now;
@@ -459,12 +635,27 @@ class AutoVolume {
 
     getSettingsPanel() {
         const s = this.settings;
+        const t = (key) => this.t(key);
         const settings = [
+            {
+                type: "dropdown",
+                id: "language",
+                name: t("languageName"),
+                note: t("languageNote"),
+                value: s.language,
+                options: [
+                    { label: t("languageAuto"), value: "auto" },
+                    { label: "日本語", value: "ja" },
+                    { label: "English", value: "en" },
+                    { label: "中文（简体）", value: "zh" },
+                    { label: "한국어", value: "ko" },
+                ],
+            },
             {
                 type: "slider",
                 id: "targetDb",
-                name: "目標レベル (dB)",
-                note: "発話レベルをこの値へ近づけます。大きいほど全体が大きくなります。",
+                name: t("targetDbName"),
+                note: t("targetDbNote"),
                 value: s.targetDb,
                 min: -40,
                 max: -6,
@@ -473,8 +664,8 @@ class AutoVolume {
             {
                 type: "slider",
                 id: "maxFactor",
-                name: "最大倍率",
-                note: "元の音量に対して最大で何倍まで上げるか。",
+                name: t("maxFactorName"),
+                note: t("maxFactorNote"),
                 value: s.maxFactor,
                 min: 1,
                 max: 3,
@@ -482,8 +673,8 @@ class AutoVolume {
             {
                 type: "slider",
                 id: "minFactor",
-                name: "最小倍率",
-                note: "元の音量に対して最小で何倍まで下げるか。",
+                name: t("minFactorName"),
+                note: t("minFactorNote"),
                 value: s.minFactor,
                 min: 0.1,
                 max: 1,
@@ -491,8 +682,8 @@ class AutoVolume {
             {
                 type: "slider",
                 id: "maxStepDb",
-                name: "1回の最大変化量 (dB)",
-                note: "小さいほど緩やかに、大きいほど速く追従します。",
+                name: t("maxStepDbName"),
+                note: t("maxStepDbNote"),
                 value: s.maxStepDb,
                 min: 0.1,
                 max: 3,
@@ -501,8 +692,8 @@ class AutoVolume {
             {
                 type: "switch",
                 id: "debug",
-                name: "デバッグログ",
-                note: "開発者コンソールへ調整ログを出します。",
+                name: t("debugName"),
+                note: t("debugNote"),
                 value: s.debug,
             },
         ];
@@ -532,5 +723,9 @@ if (typeof module !== "undefined" && module.exports) {
         computeNextVolume,
         extractLevels,
         isSpeaking,
+        STRINGS,
+        normalizeLocale,
+        resolveLocale,
+        translate,
     };
 }
